@@ -29,7 +29,7 @@ function usage() {
     [
       "Usage:",
       "  node scripts/openclaw_prompt_const_monitor.mjs baseline [--out <json>] [--registry <json>]",
-      "  node scripts/openclaw_prompt_const_monitor.mjs check --baseline <json> [--registry <json>]",
+      "  node scripts/openclaw_prompt_const_monitor.mjs check --baseline <json> [--runtime-metadata] [--agents-root <dir>] [--registry <json>]",
       "  node scripts/openclaw_prompt_const_monitor.mjs watch --baseline <json> [--interval <sec>] [--registry <json>] [--agents-root <dir>]",
       "",
       "Exit codes:",
@@ -49,6 +49,7 @@ function parseArgs(argv) {
     if (a === "--registry") opts.registry = args.shift();
     else if (a === "--out") opts.out = args.shift();
     else if (a === "--baseline") opts.baseline = args.shift();
+    else if (a === "--runtime-metadata") opts.runtimeMetadata = true;
     else if (a === "--interval") opts.interval = Number(args.shift());
     else if (a === "--agents-root") opts.agentsRoot = args.shift();
     else if (a === "--help" || a === "-h") opts.help = true;
@@ -63,6 +64,7 @@ function defaultBaselinePath() {
 
 function compareSnapshots(base, cur) {
   const fileChanges = [];
+  const inventoryChanges = [];
   const targetChanges = [];
   const targetMissing = [];
   const targetAdded = [];
@@ -105,8 +107,30 @@ function compareSnapshots(base, cur) {
     }
   }
 
+  const trackedFiles = new Set([...Object.keys(baseFiles), ...Object.keys(curFiles)]);
+  const baseInventory = base.dir_js_inventory || {};
+  const curInventory = cur.dir_js_inventory || {};
+  for (const [file, oldEntry] of Object.entries(baseInventory)) {
+    if (trackedFiles.has(file)) continue;
+    const now = curInventory[file];
+    if (!now) {
+      inventoryChanges.push({ file, status: "missing_now" });
+      continue;
+    }
+    if (oldEntry.sha256 && now.sha256 && oldEntry.sha256 !== now.sha256) {
+      inventoryChanges.push({ file, status: "hash_changed", old_hash: oldEntry.sha256, new_hash: now.sha256 });
+    }
+  }
+  for (const file of Object.keys(curInventory)) {
+    if (trackedFiles.has(file)) continue;
+    if (!Object.prototype.hasOwnProperty.call(baseInventory, file)) {
+      inventoryChanges.push({ file, status: "added_now" });
+    }
+  }
+
   return {
     fileChanges,
+    inventoryChanges,
     targetChanges,
     targetMissing,
     targetAdded
@@ -116,6 +140,7 @@ function compareSnapshots(base, cur) {
 function printCheckReport(diff) {
   if (
     diff.fileChanges.length === 0 &&
+    diff.inventoryChanges.length === 0 &&
     diff.targetChanges.length === 0 &&
     diff.targetMissing.length === 0 &&
     diff.targetAdded.length === 0
@@ -132,6 +157,15 @@ function printCheckReport(diff) {
       console.log(`- file missing: ${c.file}`);
     }
   }
+  for (const c of diff.inventoryChanges) {
+    if (c.status === "hash_changed") {
+      console.log(`- untracked js changed: ${c.file}`);
+    } else if (c.status === "added_now") {
+      console.log(`- untracked js added: ${c.file}`);
+    } else {
+      console.log(`- untracked js missing: ${c.file}`);
+    }
+  }
   for (const c of diff.targetChanges) {
     console.log(
       `- target changed: ${c.file} :: ${c.target_id} (${c.classification}, old=${c.old_len}, new=${c.new_len}, delta=${c.delta})`
@@ -142,6 +176,23 @@ function printCheckReport(diff) {
   }
   for (const c of diff.targetAdded) {
     console.log(`- target added: ${c.file} :: ${c.target_id}`);
+  }
+  return true;
+}
+
+function printRuntimeMetadataEvents(events) {
+  if (!Array.isArray(events) || events.length === 0) return false;
+  console.log("Runtime metadata drift detected:");
+  for (const evt of events) {
+    if (evt.type === "prompt_chars_changed") {
+      console.log(
+        `- ${evt.key} chars ${evt.old_chars} -> ${evt.new_chars} (${evt.classification}, delta=${evt.delta})`
+      );
+    } else if (evt.type === "session_added") {
+      console.log(`- ${evt.key} session added (chars=${evt.chars})`);
+    } else if (evt.type === "session_removed") {
+      console.log(`- ${evt.key} session removed`);
+    }
   }
   return true;
 }
@@ -180,23 +231,39 @@ async function sleepMs(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function cmdBaseline(registry, outPath) {
+function cmdBaseline(registry, outPath, agentsRoot) {
   const snap = buildSnapshot(registry);
+  snap.runtime_metadata_root = agentsRoot;
+  snap.runtime_metadata = sampleRuntimeMetadata(agentsRoot);
   writeJson(outPath, snap);
   console.log(`Baseline written: ${outPath}`);
 }
 
-function cmdCheck(registry, baselinePath) {
+function cmdCheck(registry, baselinePath, runtimeMetadata, agentsRoot) {
   const base = loadJson(baselinePath);
   const cur = buildSnapshot(registry);
   const diff = compareSnapshots(base, cur);
-  const changed = printCheckReport(diff);
+  let changed = printCheckReport(diff);
+
+  if (runtimeMetadata) {
+    const prevRuntime =
+      base.runtime_metadata && typeof base.runtime_metadata === "object" ? base.runtime_metadata : {};
+    const nowRuntime = sampleRuntimeMetadata(agentsRoot);
+    const runtimeEvents = compareRuntimeMetadata(prevRuntime, nowRuntime);
+    if (runtimeEvents.length > 0) {
+      changed = true;
+      printRuntimeMetadataEvents(runtimeEvents);
+    }
+  }
   process.exit(changed ? 1 : 0);
 }
 
 async function cmdWatch(registry, baselinePath, intervalSec, agentsRoot) {
   let base = loadJson(baselinePath);
-  let prevRuntime = sampleRuntimeMetadata(agentsRoot);
+  let prevRuntime =
+    base.runtime_metadata && typeof base.runtime_metadata === "object"
+      ? base.runtime_metadata
+      : sampleRuntimeMetadata(agentsRoot);
   console.log(`watch started: ${utcNowIso()}`);
   console.log(`baseline: ${baselinePath}`);
   console.log(`registry: ${registry.sourcePath}`);
@@ -209,6 +276,7 @@ async function cmdWatch(registry, baselinePath, intervalSec, agentsRoot) {
     const diff = compareSnapshots(base, cur);
     const changed =
       diff.fileChanges.length > 0 ||
+      diff.inventoryChanges.length > 0 ||
       diff.targetChanges.length > 0 ||
       diff.targetMissing.length > 0 ||
       diff.targetAdded.length > 0;
@@ -223,17 +291,7 @@ async function cmdWatch(registry, baselinePath, intervalSec, agentsRoot) {
     const runtimeEvents = compareRuntimeMetadata(prevRuntime, nowRuntime);
     if (runtimeEvents.length > 0) {
       console.log(`[${utcNowIso()}] runtime-metadata-drift`);
-      for (const evt of runtimeEvents) {
-        if (evt.type === "prompt_chars_changed") {
-          console.log(
-            `- ${evt.key} chars ${evt.old_chars} -> ${evt.new_chars} (${evt.classification}, delta=${evt.delta})`
-          );
-        } else if (evt.type === "session_added") {
-          console.log(`- ${evt.key} session added (chars=${evt.chars})`);
-        } else if (evt.type === "session_removed") {
-          console.log(`- ${evt.key} session removed`);
-        }
-      }
+      printRuntimeMetadataEvents(runtimeEvents);
       console.log("");
     }
     prevRuntime = nowRuntime;
@@ -260,7 +318,7 @@ async function main() {
 
   if (opts.command === "baseline") {
     const out = path.resolve(opts.out || defaultBaselinePath());
-    cmdBaseline(registry, out);
+    cmdBaseline(registry, out, path.resolve(opts.agentsRoot));
     return;
   }
 
@@ -269,7 +327,7 @@ async function main() {
     if (!fs.existsSync(baselinePath)) {
       throw new Error(`Baseline not found: ${baselinePath}`);
     }
-    cmdCheck(registry, baselinePath);
+    cmdCheck(registry, baselinePath, Boolean(opts.runtimeMetadata), path.resolve(opts.agentsRoot));
     return;
   }
 

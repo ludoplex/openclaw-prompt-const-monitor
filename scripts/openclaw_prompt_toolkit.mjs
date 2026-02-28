@@ -104,6 +104,31 @@ export function loadRegistry(registryPath) {
   };
 }
 
+export function collectBundleDirJsInventory(bundlePaths) {
+  const inventory = {};
+  const dirs = [...new Set((bundlePaths || []).map((p) => path.dirname(p)))];
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isFile()) continue;
+      if (!ent.name.endsWith(".js")) continue;
+      const full = path.join(dir, ent.name);
+      try {
+        inventory[full] = { sha256: sha256File(full) };
+      } catch {
+        inventory[full] = { unreadable: true };
+      }
+    }
+  }
+  return inventory;
+}
+
 function escapeRegExp(text) {
   return String(text).replace(/[|\\{}()[\]^$+*?.-]/g, "\\$&");
 }
@@ -510,6 +535,7 @@ export function buildSnapshot(registry) {
     generated_at: utcNowIso(),
     registry_source: registry.sourcePath,
     files,
+    dir_js_inventory: collectBundleDirJsInventory(registry.bundles),
     targets,
     errors
   };
