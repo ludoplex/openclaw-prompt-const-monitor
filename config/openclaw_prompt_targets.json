@@ -1,0 +1,57 @@
+{
+  "bundles": [
+    "/home/user/.npm-global/lib/node_modules/openclaw/dist/reply-B4B0jUCM.js",
+    "/home/user/.npm-global/lib/node_modules/openclaw/dist/subagent-registry-DOZpiiys.js"
+  ],
+  "targets": [
+    {
+      "id": "HEARTBEAT_PROMPT",
+      "kind": "const",
+      "const_name": "HEARTBEAT_PROMPT",
+      "value_kind": "string",
+      "description": "Default heartbeat instruction text."
+    },
+    {
+      "id": "EXTERNAL_CONTENT_WARNING",
+      "kind": "const",
+      "const_name": "EXTERNAL_CONTENT_WARNING",
+      "value_kind": "string",
+      "description": "Prompt-injection warning for untrusted content."
+    },
+    {
+      "id": "DEFAULT_MEMORY_FLUSH_PROMPT",
+      "kind": "const",
+      "const_name": "DEFAULT_MEMORY_FLUSH_PROMPT",
+      "value_kind": "string",
+      "description": "Pre-compaction user prompt."
+    },
+    {
+      "id": "DEFAULT_MEMORY_FLUSH_SYSTEM_PROMPT",
+      "kind": "const",
+      "const_name": "DEFAULT_MEMORY_FLUSH_SYSTEM_PROMPT",
+      "value_kind": "string",
+      "description": "Pre-compaction system prompt."
+    },
+    {
+      "id": "BARE_SESSION_RESET_PROMPT",
+      "kind": "const",
+      "const_name": "BARE_SESSION_RESET_PROMPT",
+      "value_kind": "string",
+      "description": "New/reset session reply seed."
+    },
+    {
+      "id": "safetySection",
+      "kind": "const",
+      "const_name": "safetySection",
+      "value_kind": "array_string",
+      "description": "Safety section lines in the assembled system prompt."
+    },
+    {
+      "id": "inbound_meta_prompt_lines",
+      "kind": "function_return_array",
+      "function_name": "buildInboundMetaSystemPrompt",
+      "value_kind": "array_string",
+      "description": "Second treatment: runtime metadata prompt lines."
+    }
+  ]
+}
